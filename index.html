@@ -358,7 +358,7 @@
       <button class="main-btn main-btn-secondary" onclick="openHceTest()" style="animation-delay:0.35s">📱 HCE 테스트</button>
       <button class="main-btn main-btn-secondary" onclick="goToScenario('hotel')" style="animation-delay:0.45s">🏨 호텔 고정 시나리오</button>
     </div>
-    <div class="main-version">UPI Test Manager v8.5</div>
+    <div class="main-version">UPI Test Manager v8.6</div>
   </div>
 </div>
 
@@ -1675,7 +1675,8 @@ const HCE_FIELDS = [
 const hceInput = id => document.getElementById(id);
 const HCE_RECENT_RESULT_KEY=STORE_KEY+'_hce_recent_results';
 const HCE_RECENT_RESULT_LIMIT=12;
-const HCE_RESULT_COLUMNS={terminalResult:10,appResult:11};
+const HCE_RESULT_COLUMNS={terminalResult:10,appResult:11,note:12};
+const HCE_PHYSICAL_NOTE_LIMIT=491;
 let hceRecentResults=loadHceRecentResults();
 
 function hceResultKey(value) {
@@ -1707,11 +1708,11 @@ function loadHceRecentResults(fallback=null) {
   } catch(err) { return normalizeHceRecentResults(fallback); }
 }
 
-function rememberHceResults(rows) {
+function rememberHceResults(rows,notes) {
   const latest=loadHceRecentResults(hceRecentResults);
   const used=rows.slice().reverse();
   const next=normalizeHceRecentResults(Object.fromEntries(Object.entries(HCE_RESULT_COLUMNS)
-    .map(([field,column])=>[field,[...used.map(row=>row[column]),...latest[field]]])));
+    .map(([field,column])=>[field,[...(field==='note'?notes.slice().reverse():used.map(row=>row[column])),...latest[field]]])));
   const changed=JSON.stringify(next)!==JSON.stringify(hceRecentResults);
   hceRecentResults=next;
   if(JSON.stringify(next)!==JSON.stringify(latest)) {
@@ -1819,9 +1820,15 @@ function hceCaseStarted(entry) {
   return entry.amountManual || entry.card || HCE_TOGGLES.some(([field])=>entry[field]) || HCE_FIELDS.some(([field])=>entry[field].trim());
 }
 
-function hceCaseComplete(entry) {
-  return !!entry.amount && (entry.success==='Y'||entry.success==='N') &&
-    (!entry.card || isCompleteCardNumber(entry.card));
+function hceRecordCard(index,value) {
+  if(!value||isCompleteCardNumber(value))return value;
+  if(!/^\d{4}$/.test(value))return null;
+  const matches=findCardSuffixMatches(HCE_CASES[index].category,'실물 NFC',value);
+  return matches.length>1?null:(matches[0]||value);
+}
+
+function hceCaseComplete(entry,index) {
+  return !!entry.amount && (entry.success==='Y'||entry.success==='N') && hceRecordCard(index,entry.card)!==null;
 }
 
 function hceHasCurrent() { return hceEntries.some(entry=>!entry.saved&&hceCaseStarted(entry)); }
@@ -1847,7 +1854,7 @@ function hceCaseMarkup(item,index) {
   const label=item.type==='debit'?'체크카드':'신용카드';
   const fields=HCE_FIELDS.map(([field,title,choices])=>`<div>
     <label class="scenario-field-label" for="hce-${field}-${index}">${title}</label>
-    <input id="hce-${field}-${index}" class="form-input" maxlength="${field==='note'&&item.method==='실물 NFC'?491:500}" placeholder="선택하거나 직접 입력" oninput="setHceField(${index},'${field}',this.value)">
+    <input id="hce-${field}-${index}" class="form-input" maxlength="${field==='note'&&item.method==='실물 NFC'?HCE_PHYSICAL_NOTE_LIMIT:500}" placeholder="선택하거나 직접 입력" oninput="setHceField(${index},'${field}',this.value)">
     <div id="hce-choices-${field}-${index}" class="result-message-options">${choices.map((value,i)=>`<button type="button" class="result-message-chip" aria-pressed="false" onclick="chooseHceMessage(${index},'${field}',${i})">${value}</button>`).join('')}</div>
     ${Object.hasOwn(HCE_RESULT_COLUMNS,field)?`<details id="hce-recent-results-${field}-${index}" class="hce-recent-results" open hidden>
       <summary>최근 직접 입력</summary>
@@ -1864,7 +1871,7 @@ function hceCaseMarkup(item,index) {
       <label class="scenario-field-label" for="hce-card-${index}">카드번호 (선택)</label>
       <div class="card-panel">
         <select id="hce-recent-${index}" class="card-select" aria-label="최근 사용 카드" onchange="chooseHceRecent(${index},this.value)"></select>
-        <input id="hce-card-${index}" class="form-input" autocomplete="off" placeholder="끝 4자리 검색 또는 전체 번호" oninput="searchHceCards(${index},this)" onblur="maskHceCardField(${index})">
+        <input id="hce-card-${index}" class="form-input" autocomplete="off" placeholder="끝 4자리 또는 전체 번호" oninput="searchHceCards(${index},this)" onblur="maskHceCardField(${index})">
         <div id="hce-matches-${index}" class="card-match-list"></div>
       </div>
       <label class="scenario-field-label" for="hce-amount-${index}">금액 (원)</label>
@@ -1909,7 +1916,7 @@ function toggleHceCase(index) {
 function renderHceStatus() {
   let pending=0,incomplete=0,saved=0;
   hceEntries.forEach((entry,index)=>{
-    const complete=hceCaseComplete(entry), started=hceCaseStarted(entry), open=hceOpenIndex===index;
+    const complete=hceCaseComplete(entry,index), started=hceCaseStarted(entry), open=hceOpenIndex===index;
     if(entry.saved)saved++;
     else if(complete)pending++;
     else if(started)incomplete++;
@@ -1977,7 +1984,7 @@ function maskHceCardField(index) {
 function renderHceMatches(index) {
   const entry=hceEntries[index], box=hceInput(`hce-matches-${index}`);
   box.replaceChildren();
-  if (entry.card.length!==4) return;
+  if (!/^\d{4}$/.test(entry.card)) return;
   const matches=findCardSuffixMatches(HCE_CASES[index].category,'실물 NFC',entry.card);
   for (const card of matches) {
     const button=document.createElement('button');
@@ -1985,14 +1992,19 @@ function renderHceMatches(index) {
     button.onclick=()=>selectHceCard(index,card);
     box.appendChild(button);
   }
-  if(!matches.length)box.textContent='일치하는 카드가 없습니다. 전체 번호를 입력하거나 비워두세요.';
+  const message=document.createElement('div');
+  message.className='card-help';
+  message.textContent=matches.length>1?'같은 끝 4자리의 등록 카드가 여러 개입니다. 사용할 카드를 선택해주세요.':
+    matches.length===1?'등록 카드가 일치합니다. 그대로 저장하면 등록된 번호가 사용됩니다.':
+      '등록 카드가 없습니다. 입력한 끝 4자리 그대로 저장됩니다.';
+  box.appendChild(message);
 }
 
 function searchHceCards(index,input) {
   const value=sanitizeCardNumber(input.value);
   input.value=value;
   hceEntries[index].card=value;
-  const matches=findCardSuffixMatches(HCE_CASES[index].category,'실물 NFC',value);
+  const matches=/^\d{4}$/.test(value)?findCardSuffixMatches(HCE_CASES[index].category,'실물 NFC',value):[];
   if(matches.length===1){selectHceCard(index,matches[0]);return;}
   if (isCompleteCardNumber(value) && getCardOptions(HCE_CASES[index].category,'실물 NFC').includes(value)) {
     selectHceCard(index,value);return;
@@ -2036,7 +2048,8 @@ function useHcePreviousAmount(index) {
 function renderHceRecentResults(index,field) {
   const box=hceInput(`hce-recent-choices-${field}-${index}`);
   if(!box)return;
-  const values=hceRecentResults[field];
+  const values=field==='note'&&HCE_CASES[index].method==='실물 NFC'
+    ?hceRecentResults[field].filter(value=>value.length<=HCE_PHYSICAL_NOTE_LIMIT):hceRecentResults[field];
   hceInput(`hce-recent-results-${field}-${index}`).hidden=!values.length;
   box.replaceChildren(...values.map(value=>{
     const button=document.createElement('button');
@@ -2080,24 +2093,29 @@ function selectHceResult(index,field,value) {
 
 function hceExportBatch(includeSaved=true) {
   const date=hceInput('hceDate').value, merchant=hceInput('hceMerchant').value.trim(), terminal=hceInput('hceTerminal').value.trim();
-  if(!merchant){showToast('가맹점명을 입력해주세요.');return {rows:[],indexes:[]};}
-  const rows=[], indexes=[];
+  if(!merchant){showToast('가맹점명을 입력해주세요.');return {rows:[],indexes:[],notes:[]};}
+  const rows=[], indexes=[], notes=[];
   hceEntries.forEach((entry,index)=>{
-    if(!hceCaseComplete(entry)||(!includeSaved&&entry.saved))return;
+    if(!hceCaseComplete(entry,index)||(!includeSaved&&entry.saved))return;
     const item=HCE_CASES[index], note=entry.note.trim();
     const resultNote=item.method==='실물 NFC'?['실물 NFC',note].filter(Boolean).join(' · '):note;
-    rows.push([date,merchant,terminal,entry.card,item.type,'',Number(entry.amount),entry.pin,entry.sign,entry.success,
+    rows.push([date,merchant,terminal,hceRecordCard(index,entry.card),item.type,'',Number(entry.amount),entry.pin,entry.sign,entry.success,
       entry.terminalResult.trim(),entry.appResult.trim(),resultNote]);
     indexes.push(index);
+    notes.push(note);
   });
-  if(!rows.length)showToast('금액과 성공 여부를 입력해 케이스를 한 건 이상 완료해주세요.');
-  return {rows,indexes};
+  if(!rows.length)showToast('금액과 결제 성공 여부, 입력한 카드번호를 확인해주세요.');
+  return {rows,indexes,notes};
+}
+
+function hceOriginalSheetRow(row) {
+  return [...row.slice(0,-1),'',row[row.length-1]];
 }
 
 async function copyHceTests() {
-  const {rows} = hceExportBatch();
+  const {rows,notes} = hceExportBatch();
   if (!rows.length) return;
-  const text = rows.map(row=>row.map((cell,index)=>{
+  const text = rows.map(row=>hceOriginalSheetRow(row).map((cell,index)=>{
     const value = String(cell).replace(/[\t\r\n]+/g,' ');
     return value && (index===3 || /^[=+@-]/.test(value)) ? "'"+value : value;
   }).join('\t')).join('\n');
@@ -2115,26 +2133,28 @@ async function copyHceTests() {
       field.remove();
       if (!copied) throw Error('Clipboard unavailable');
     }
-    rememberHceResults(rows);
+    rememberHceResults(rows,notes);
     showToast('복사했습니다. 시트의 C열부터 붙여넣으세요.');
   } catch (err) { showToast('복사할 수 없습니다. 엑셀 다운을 이용해주세요.'); }
 }
 
 function downloadHceTests() {
-  const {rows} = hceExportBatch();
+  const {rows,notes} = hceExportBatch();
   if (!rows.length) return;
   if (typeof XLSX === 'undefined') { showToast('엑셀 기능을 불러오지 못했습니다.'); return; }
-  const sheet = XLSX.utils.aoa_to_sheet([HCE_HEADERS,...rows]);
+  const headers=hceOriginalSheetRow(HCE_HEADERS);
+  headers[headers.length-2]='CUP/VISA';
+  const sheet = XLSX.utils.aoa_to_sheet([headers,...rows.map(hceOriginalSheetRow)]);
   formatExcelCardNumberColumn(sheet,rows.length,3);
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book,sheet,'HCE Test');
   XLSX.writeFile(book,`HCE_Test_${hceToday()}.xlsx`);
-  rememberHceResults(rows);
+  rememberHceResults(rows,notes);
 }
 
 async function uploadHceTests() {
   if (hceBusy) return;
-  const {rows,indexes} = hceExportBatch(false);
+  const {rows,indexes,notes} = hceExportBatch(false);
   if (!rows.length) return;
   hceBusy = true;
   const controls=hceInput('screen-hce').querySelectorAll('.back-btn,.bottom-bar button,#hceNewMerchant,#hceMerchant,#hceTerminal,#hceAccessKey,#hceForget,#hceSharedDevice');
@@ -2190,7 +2210,7 @@ async function uploadHceTests() {
       return;
     }
     indexes.forEach(index=>hceEntries[index].saved=true);
-    rememberHceResults(rows);
+    rememberHceResults(rows,notes);
     hceLastDestination = result.destination || 'HCE 시트';
     if(hceInput('hceSharedDevice').checked)hceInput('hceAccessKey').value='';
     showToast(`${result.destination || 'HCE 시트'}에 ${rows.length}건 저장했습니다.`+
