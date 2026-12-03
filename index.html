@@ -358,7 +358,7 @@
       <button class="main-btn main-btn-secondary" onclick="openHceTest()" style="animation-delay:0.35s">📱 HCE 테스트</button>
       <button class="main-btn main-btn-secondary" onclick="goToScenario('hotel')" style="animation-delay:0.45s">🏨 호텔 고정 시나리오</button>
     </div>
-    <div class="main-version">UPI Test Manager v8.6</div>
+    <div class="main-version">UPI Test Manager v8.7</div>
   </div>
 </div>
 
@@ -1656,9 +1656,9 @@ function confirmScenarioGoBack(){
 const HCE_HEADERS = [
   'Date','Merchant','Terminal Model','Card Number','Card Type','Transaction Type',
   'Transaction Amount','Terminal Request PIN？','Terminal Request SIGN？','Success?',
-  'Test result - 终端提示','Test result - APP提示','备注'
+  'Test result - 终端提示','Test result - APP提示','CUP/VISA','备注'
 ];
-const HCE_TOGGLES=[['pin','PIN 요청'],['sign','사인 요청'],['success','결제 성공']];
+const HCE_TOGGLES=[['pin','PIN 요청'],['sign','사인 요청'],['success','결제 성공'],['scheme','CUP/VISA']];
 const HCE_METHOD = 'HCE(Android)';
 const HCE_CASES = [
   {tier:'high',type:'debit',category:'체크카드',method:'HCE'},
@@ -1675,7 +1675,7 @@ const HCE_FIELDS = [
 const hceInput = id => document.getElementById(id);
 const HCE_RECENT_RESULT_KEY=STORE_KEY+'_hce_recent_results';
 const HCE_RECENT_RESULT_LIMIT=12;
-const HCE_RESULT_COLUMNS={terminalResult:10,appResult:11,note:12};
+const HCE_RESULT_COLUMNS={terminalResult:10,appResult:11,note:13};
 const HCE_PHYSICAL_NOTE_LIMIT=491;
 let hceRecentResults=loadHceRecentResults();
 
@@ -1793,7 +1793,7 @@ function hceAmountDigits(value) { return String(value??'').replace(/\D/g,'').sli
 let hceAmounts = loadHceAmounts();
 function newHceEntries() {
   return HCE_CASES.map(item=>({amount:hceAmounts[item.tier],amountManual:false,card:'',
-    pin:'',sign:'',success:'',terminalResult:'',appResult:'',note:'',saved:false}));
+    pin:'',sign:'',success:'',scheme:'',terminalResult:'',appResult:'',note:'',saved:false}));
 }
 let hceEntries = newHceEntries();
 let hceLastDestination = '';
@@ -1836,7 +1836,7 @@ function hceHasCurrent() { return hceEntries.some(entry=>!entry.saved&&hceCaseSt
 function cycleHceToggle(index,field) {
   const entry=hceEntries[index];
   if(!entry||entry.saved||hceBusy||!HCE_TOGGLES.some(([key])=>key===field))return;
-  const values=['','Y','N'];
+  const values=field==='scheme'?['','upi','visa']:['','Y','N'];
   entry[field]=values[(values.indexOf(entry[field])+1)%values.length];
   renderHceStatus();
 }
@@ -1844,9 +1844,10 @@ function cycleHceToggle(index,field) {
 function renderHceToggles(index,entry) {
   for(const [field,label] of HCE_TOGGLES) {
     const value=entry[field], button=hceInput(`hce-${field}-${index}`);
-    button.textContent=value||'N/A';
-    button.className='toggle-btn '+(value==='Y'?'state-y':value==='N'?'state-n':'state-na');
-    button.setAttribute('aria-label',`${label}: ${value||'미입력'}`);
+    const display=field==='scheme'?(value==='upi'?'CUP':value==='visa'?'VISA':''):value;
+    button.textContent=display||'N/A';
+    button.className='toggle-btn '+(value==='Y'||value==='upi'||value==='visa'?'state-y':value==='N'?'state-n':'state-na');
+    button.setAttribute('aria-label',`${label}: ${display||'미입력'}`);
   }
 }
 
@@ -2100,7 +2101,7 @@ function hceExportBatch(includeSaved=true) {
     const item=HCE_CASES[index], note=entry.note.trim();
     const resultNote=item.method==='실물 NFC'?['실물 NFC',note].filter(Boolean).join(' · '):note;
     rows.push([date,merchant,terminal,hceRecordCard(index,entry.card),item.type,'',Number(entry.amount),entry.pin,entry.sign,entry.success,
-      entry.terminalResult.trim(),entry.appResult.trim(),resultNote]);
+      entry.terminalResult.trim(),entry.appResult.trim(),entry.scheme,resultNote]);
     indexes.push(index);
     notes.push(note);
   });
@@ -2108,14 +2109,10 @@ function hceExportBatch(includeSaved=true) {
   return {rows,indexes,notes};
 }
 
-function hceOriginalSheetRow(row) {
-  return [...row.slice(0,-1),'',row[row.length-1]];
-}
-
 async function copyHceTests() {
   const {rows,notes} = hceExportBatch();
   if (!rows.length) return;
-  const text = rows.map(row=>hceOriginalSheetRow(row).map((cell,index)=>{
+  const text = rows.map(row=>row.map((cell,index)=>{
     const value = String(cell).replace(/[\t\r\n]+/g,' ');
     return value && (index===3 || /^[=+@-]/.test(value)) ? "'"+value : value;
   }).join('\t')).join('\n');
@@ -2142,9 +2139,7 @@ function downloadHceTests() {
   const {rows,notes} = hceExportBatch();
   if (!rows.length) return;
   if (typeof XLSX === 'undefined') { showToast('엑셀 기능을 불러오지 못했습니다.'); return; }
-  const headers=hceOriginalSheetRow(HCE_HEADERS);
-  headers[headers.length-2]='CUP/VISA';
-  const sheet = XLSX.utils.aoa_to_sheet([headers,...rows.map(hceOriginalSheetRow)]);
+  const sheet = XLSX.utils.aoa_to_sheet([HCE_HEADERS,...rows]);
   formatExcelCardNumberColumn(sheet,rows.length,3);
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book,sheet,'HCE Test');
@@ -2169,6 +2164,10 @@ async function uploadHceTests() {
     }
     if (!cap.pinSign) {
       showToast('HCE 서버가 아직 PIN·사인 열을 지원하지 않습니다. 표 복사 또는 엑셀 다운을 이용해주세요.');
+      return;
+    }
+    if (!cap.cupVisa&&rows.some(row=>row[12])) {
+      showToast('HCE 서버에 CUP/VISA 지원이 아직 반영되지 않았습니다. 표 복사 또는 엑셀 다운을 이용해주세요.');
       return;
     }
     hceRememberAvailable=Boolean(cap.rememberBrowser)&&hceCanRemember(url);
@@ -2197,7 +2196,8 @@ async function uploadHceTests() {
     renderHceBrowserSession(!session);
     const payload = {action:'saveHceTests',rows};
     const uploadId = await uploadReceiptKey({...payload,caseIndexes:indexes},hceSessionId,url);
-    const result = await sheetsPost({...payload,uploadId,...(session?{sessionToken:session.token}:{accessKey})},url);
+    const compatibleRows=cap.cupVisa?rows:rows.map(row=>[...row.slice(0,12),row[13]]);
+    const result = await sheetsPost({...payload,rows:compatibleRows,uploadId,...(session?{sessionToken:session.token}:{accessKey})},url);
     if (!result?.ok) {
       if(result?.authRequired&&session) {
         hceBrowserSession=null;
